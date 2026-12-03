@@ -261,6 +261,7 @@ class Scanner:
                 [
                     "nmap",
                     "-sC",
+                    "-Pn",
                     "-sV",
                     "-p",
                     str(port),
