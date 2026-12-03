@@ -1,7 +1,5 @@
-#!/usr/bin/env python3
 
-# This is tfnmap: tcp fast network mapper
-# NOTE: it scan tcp ports not udp ports
+#!/usr/bin/env python3
 
 import argparse
 import concurrent.futures
@@ -12,7 +10,6 @@ import signal
 import subprocess
 import sys
 import threading
-import time
 
 # ============================================================
 # COLORS
@@ -53,6 +50,7 @@ class Terminal:
         self.lock = threading.RLock()
 
     def status_line(self):
+
         percent = (
             self.completed / self.total * 100
             if self.total else 0
@@ -68,40 +66,44 @@ class Terminal:
         )
 
     def draw(self):
-        with self.lock:
-            line = self.status_line()
 
-            # Keep the status within terminal width.
+        with self.lock:
+
             width = shutil.get_terminal_size((120, 20)).columns
-            plain = (
-                f"Scan Status: "
-                f"{self.completed / self.total * 100 if self.total else 0:.2f}%"
-                f" | Open Ports: "
-                f"{','.join(map(str, sorted(self.open_ports))) or 'None'}"
+
+            percent = (
+                self.completed / self.total * 100
+                if self.total else 0
             )
+
+            label = (
+                f"Scan Status: {percent:.2f}%"
+                f" | Open Ports: "
+            )
+
+            ports = ",".join(
+                map(str, sorted(self.open_ports))
+            ) or "None"
+
+            plain = label + ports
 
             if len(plain) > width:
                 available = max(0, width - 3)
-                plain = plain[:available] + "..."
-
-                # Rebuild without splitting ANSI escape sequences.
-                label = (
-                    f"Scan Status: "
-                    f"{self.completed / self.total * 100 if self.total else 0:.2f}%"
-                    f" | Open Ports: "
-                )
-                ports = ",".join(map(str, sorted(self.open_ports))) or "None"
                 remaining = max(0, available - len(label))
-                line = (
-                    f"{CYAN}{label}{RESET}"
-                    f"{ports[:remaining]}..."
-                )
+                ports = ports[:remaining] + "..."
+
+            line = (
+                f"{CYAN}{label}{RESET}"
+                f"{ports}"
+            )
 
             sys.stdout.write("\r\033[2K" + line)
             sys.stdout.flush()
 
     def update(self, port=None):
+
         with self.lock:
+
             self.completed += 1
 
             if port is not None:
@@ -110,20 +112,28 @@ class Terminal:
             self.draw()
 
     def log(self, message):
+
         with self.lock:
+
             sys.stdout.write("\r\033[2K")
             sys.stdout.write(message + "\n")
             sys.stdout.flush()
+
             self.draw()
 
     def start(self, total):
+
         with self.lock:
+
             self.total = total
             self.completed = 0
+
             self.draw()
 
     def finish(self):
+
         with self.lock:
+
             sys.stdout.write("\r\033[2K")
             sys.stdout.write(self.status_line() + "\n")
             sys.stdout.flush()
@@ -143,6 +153,7 @@ class Scanner:
         nmap_threads,
         timeout
     ):
+
         self.target = target
         self.ports = ports
         self.threads = threads
@@ -165,6 +176,7 @@ class Scanner:
             return None
 
         try:
+
             result = subprocess.run(
                 [
                     "nc",
@@ -187,6 +199,7 @@ class Scanner:
             pass
 
         except Exception as e:
+
             self.terminal.log(
                 f"{RED}[ERROR] Port {port}: {e}{RESET}"
             )
@@ -203,17 +216,21 @@ class Scanner:
             return
 
         try:
+
             os.killpg(process.pid, signal.SIGTERM)
             process.wait(timeout=1)
 
         except subprocess.TimeoutExpired:
+
             try:
                 os.killpg(process.pid, signal.SIGKILL)
+
             except ProcessLookupError:
                 pass
 
             try:
                 process.wait(timeout=2)
+
             except subprocess.TimeoutExpired:
                 pass
 
@@ -230,9 +247,12 @@ class Scanner:
             return
 
         prefix = f"{color}[NMAP PORT {port}]{RESET}"
+
         process = None
+        output_lines = []
 
         try:
+
             process = subprocess.Popen(
                 [
                     "nmap",
@@ -256,6 +276,7 @@ class Scanner:
                 self.terminate_process(process)
                 return
 
+            # Capture this process's output independently.
             for line in process.stdout:
 
                 if self.stop_event.is_set():
@@ -264,23 +285,38 @@ class Scanner:
                 line = line.rstrip()
 
                 # Hide Nmap startup banner.
-                if line.startswith("Starting Nmap"):
+                if not line or line.startswith("Starting Nmap"):
                     continue
 
-                if line:
-                    self.terminal.log(
-                        f"{prefix} {line}"
-                    )
+                output_lines.append(line)
 
             process.wait()
 
+            # Print complete output as one atomic block.
+            with self.terminal.lock:
+
+                if self.stop_event.is_set():
+                    return
+
+                sys.stdout.write("\r\033[2K")
+
+                for line in output_lines:
+                    sys.stdout.write(f"{prefix} {line}\n")
+
+                sys.stdout.flush()
+
+                self.terminal.draw()
+
         except Exception as e:
+
             self.terminal.log(
                 f"{RED}[ERROR] Nmap port {port}: {e}{RESET}"
             )
 
         finally:
+
             if process:
+
                 with self.process_lock:
                     self.nmap_processes.discard(process)
 
@@ -328,6 +364,7 @@ class Scanner:
 
             # Submit TCP port scans.
             for port in self.ports:
+
                 if self.stop_event.is_set():
                     break
 
@@ -366,10 +403,12 @@ class Scanner:
                     nmap_futures.append(nmap_future)
 
                 else:
+
                     self.terminal.update()
 
             # Wait for Nmap scans to finish.
             if not self.stop_event.is_set():
+
                 concurrent.futures.wait(nmap_futures)
 
         except KeyboardInterrupt:
@@ -398,13 +437,13 @@ class Scanner:
             # Terminate active Nmap processes.
             self.stop_nmap()
 
-            # Wait for running Netcat tasks to finish.
+            # Wait for running Netcat tasks.
             scan_executor.shutdown(
                 wait=True,
                 cancel_futures=True
             )
 
-            # Terminate any remaining Nmap processes.
+            # Terminate remaining Nmap processes.
             self.stop_nmap()
 
             nmap_executor.shutdown(
@@ -431,11 +470,13 @@ def parse_ports(value):
     ports = set()
 
     try:
+
         for part in value.split(","):
 
             part = part.strip()
 
             if "-" in part:
+
                 start, end = map(int, part.split("-", 1))
 
                 if start < 1 or end > 65535 or start > end:
@@ -444,6 +485,7 @@ def parse_ports(value):
                 ports.update(range(start, end + 1))
 
             else:
+
                 port = int(part)
 
                 if port < 1 or port > 65535:
@@ -452,6 +494,7 @@ def parse_ports(value):
                 ports.add(port)
 
     except ValueError:
+
         raise argparse.ArgumentTypeError(
             "Invalid port range. Example: 1-65535 or 22,80,443"
         )
@@ -486,7 +529,7 @@ def main():
         "--threads",
         type=int,
         default=500,
-        help="Netcat scanning threads (default: 200)"
+        help="Netcat scanning threads (default: 500)"
     )
 
     parser.add_argument(
